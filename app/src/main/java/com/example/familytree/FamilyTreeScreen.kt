@@ -949,6 +949,27 @@ private fun SettingsDialog(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                 )
+                // যোগাযোগ: নাম্বারে চাপ দিলে ডায়ালারে নাম্বার উঠে আসে
+                val ctx = LocalContext.current
+                val faint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                Text(
+                    "জাহাঙ্গীর আলম",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = faint,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "01767-080666",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = faint,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:01767080666")))
+                        }
+                    }
+                )
             }
         },
         confirmButton = {}
