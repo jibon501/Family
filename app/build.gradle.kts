@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "com.example.familytree"
-        minSdk = 24
+        minSdk = 29
         targetSdk = 34
         versionCode = runNumber
         versionName = "1.$buildNo"
