@@ -18,6 +18,12 @@ class AppSettings(context: Context) {
     var showWives by mutableStateOf(true)
         private set
 
+    /** এডিট মোড: ডিফল্ট বন্ধ। সংরক্ষিত হয় না, তাই অ্যাপ থেকে বের হলে (এক্সিট) আবার বন্ধ হয়ে যায় */
+    var editMode by mutableStateOf(false)
+        private set
+
+    fun updateEditMode(v: Boolean) { editMode = v }
+
     /** "top" = উপর থেকে নিচে, "left" = বাম থেকে ডানে, "list" = তালিকা */
     var layout by mutableStateOf(prefs.getString("layout", "top") ?: "top")
         private set

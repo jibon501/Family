@@ -525,9 +525,9 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
     var restoreListOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingFile by remember { mutableStateOf<File?>(null) }
-    var actionFile by remember { mutableStateOf<File?>(null) }
-    var deleteFile by remember { mutableStateOf<File?>(null) }
+    var pendingFile by remember { mutableStateOf<BackupFile?>(null) }
+    var actionFile by remember { mutableStateOf<BackupFile?>(null) }
+    var deleteFile by remember { mutableStateOf<BackupFile?>(null) }
     var backupTick by remember { mutableIntStateOf(0) }
     // নতুন সদস্য যোগের সময় বাবা-মায়ের ডিফল্ট (আগের বার যা ছিল)
     var defaultParents by remember { mutableStateOf<Pair<Long?, Long?>>(null to null) }
@@ -583,12 +583,11 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) pendingUri = uri }
 
-    fun shareBackup(f: File) {
+    fun shareBackup(f: BackupFile) {
         runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = if (f.extension == "zip") "application/zip" else "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
+                type = if (f.name.endsWith(".zip")) "application/zip" else "application/json"
+                putExtra(Intent.EXTRA_STREAM, f.uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(send, "ব্যাকআপ শেয়ার করুন"))
@@ -610,8 +609,12 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
                     }
                 } else {
                     val onEdit: (Person, Person?) -> Unit = { p, sp ->
-                        defaultParents = parentsOf(p, sp)
-                        dialog = DialogState(p)
+                        if (settings.editMode) {
+                            defaultParents = parentsOf(p, sp)
+                            dialog = DialogState(p)
+                        } else {
+                            Toast.makeText(context, "সম্পাদনা করতে সেটিংসে এডিট মোড চালু করুন", Toast.LENGTH_SHORT).show()
+                        }
                     }
                     val ctx = TreeCtx(
                         all = persons,
@@ -746,7 +749,11 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
                     }
                     // ৩. নতুন সদস্য (মাঝখানে)
                     FloatingActionButton(onClick = {
-                        dialog = DialogState(null, defaultParents.first, defaultParents.second)
+                        if (settings.editMode) {
+                            dialog = DialogState(null, defaultParents.first, defaultParents.second)
+                        } else {
+                            Toast.makeText(context, "সদস্য যোগ করতে সেটিংসে এডিট মোড চালু করুন", Toast.LENGTH_SHORT).show()
+                        }
                     }) { Icon(Icons.Default.Add, contentDescription = "সদস্য যোগ করুন") }
                     // ৪. স্ক্রিন ঘোরানো
                     SmallFloatingActionButton(onClick = {
@@ -803,7 +810,7 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
     actionFile?.let { f ->
         AlertDialog(
             onDismissRequest = { actionFile = null },
-            title = { Text(f.nameWithoutExtension) },
+            title = { Text(f.title) },
             text = {
                 Column {
                     TextButton(
@@ -827,7 +834,7 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
             text = { Text("${f.name} ব্যাকআপ ফাইলটি মুছে যাবে।") },
             confirmButton = {
                 TextButton(onClick = {
-                    val ok = runCatching { f.delete() }.getOrDefault(false)
+                    val ok = viewModel.deleteBackup(f)
                     deleteFile = null
                     backupTick++
                     Toast.makeText(
@@ -865,7 +872,7 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                    if (file != null) viewModel.restoreFromFile(file, done)
+                    if (file != null) viewModel.restoreFrom(file.uri, done)
                     else if (uri != null) viewModel.restoreFrom(uri, done)
                 }) { Text("হ্যাঁ, রিস্টোর করুন") }
             },
@@ -924,6 +931,8 @@ private fun SettingsDialog(
         title = { Text("সেটিংস") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SwitchRow("এডিট মোড", settings.editMode) { settings.updateEditMode(it) }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("থিম", style = MaterialTheme.typography.labelLarge)
                 ChoiceRow("ফোনের সেটিং অনুযায়ী", settings.theme == "system") { settings.updateTheme("system") }
                 ChoiceRow("দিন (ডে)", settings.theme == "day") { settings.updateTheme("day") }
@@ -1049,9 +1058,9 @@ private fun ShowHideDialog(all: List<Person>, settings: AppSettings, onDismiss: 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RestoreListDialog(
-    files: List<File>,
-    onPick: (File) -> Unit,
-    onLongPress: (File) -> Unit,
+    files: List<BackupFile>,
+    onPick: (BackupFile) -> Unit,
+    onLongPress: (BackupFile) -> Unit,
     onImport: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1061,7 +1070,7 @@ private fun RestoreListDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (files.isEmpty()) {
-                    Text("ডাটা ফোল্ডারে কোনো ব্যাকআপ পাওয়া যায়নি।")
+                    Text("Documents/ফ্যামিলি ব্যাকাপ ফোল্ডারে কোনো ব্যাকআপ পাওয়া যায়নি।")
                 } else {
                     Text(
                         "ফাইলে চাপ দিলে রিস্টোর হবে, চেপে ধরলে শেয়ার বা ডিলিট করা যাবে।",
@@ -1069,7 +1078,7 @@ private fun RestoreListDialog(
                     )
                     files.forEach { f ->
                         Text(
-                            f.nameWithoutExtension,
+                            f.title,
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier
                                 .fillMaxWidth()

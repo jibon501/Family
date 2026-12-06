@@ -1,7 +1,10 @@
 package com.example.familytree
 
 import android.app.Application
+import android.content.ContentValues
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -14,13 +17,20 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** Documents/ফ্যামিলি ব্যাকাপ ফোল্ডারের একটি ব্যাকআপ ফাইল */
+data class BackupFile(val name: String, val uri: Uri) {
+    val title: String get() = name.substringBeforeLast('.')
+}
+
+private const val BACKUP_DIR = "ফ্যামিলি ব্যাকাপ"
+private val BACKUP_PATH = "${Environment.DIRECTORY_DOCUMENTS}/$BACKUP_DIR/"
 
 /** বাবা/মা/স্বামী/স্ত্রী: তালিকা থেকে বাছা (id) অথবা নতুন লেখা কাস্টম নাম (newName) */
 data class Link(val id: Long?, val newName: String?, val rename: String? = null)
@@ -136,10 +146,21 @@ class FamilyViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- ব্যাকআপ / রিস্টোর ----------
 
-    /** অ্যাপের নিজের ডাটা ফোল্ডার (Android/data/<প্যাকেজ>/files) */
-    private fun backupDir(): File {
-        val app = getApplication<Application>()
-        return (app.getExternalFilesDir(null) ?: app.filesDir).also { it.mkdirs() }
+    private val filesUri: Uri get() = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    /** Documents/ফ্যামিলি ব্যাকাপ ফোল্ডারে একই নামের ফাইল থাকলে তার Uri */
+    private fun findBackup(name: String): Uri? {
+        val resolver = getApplication<Application>().contentResolver
+        resolver.query(
+            filesUri,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+            arrayOf(BACKUP_PATH, name),
+            null
+        )?.use { c ->
+            if (c.moveToFirst()) return android.content.ContentUris.withAppendedId(filesUri, c.getLong(0))
+        }
+        return null
     }
 
     /** ZIP হলে ভেতরের প্রথম ফাইল, নইলে সরাসরি JSON লেখা হিসেবে পড়ে (পুরনো .json ব্যাকআপও চলবে) */
@@ -155,33 +176,58 @@ class FamilyViewModel(app: Application) : AndroidViewModel(app) {
         error("zip খালি")
     }
 
-    /** ডাটা ফোল্ডারে আজকের তারিখ নামে (যেমন 2026-10-28.zip) ZIP ব্যাকআপ রাখে। সফল হলে ফাইলের পথ দেয় */
+    /** Documents/ফ্যামিলি ব্যাকাপ ফোল্ডারে আজকের তারিখ নামে (যেমন 2026-10-28.zip) ZIP ব্যাকআপ রাখে। সফল হলে ফাইলের পথ দেয় */
     fun backupToFolder(onResult: (String?) -> Unit) {
         viewModelScope.launch {
             val path = withContext(Dispatchers.IO) {
                 runCatching {
                     val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                    val f = File(backupDir(), "$day.zip")
-                    ZipOutputStream(f.outputStream().buffered()).use { z ->
+                    val name = "$day.zip"
+                    val resolver = getApplication<Application>().contentResolver
+                    val uri = findBackup(name) ?: resolver.insert(
+                        filesUri,
+                        ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, BACKUP_PATH)
+                        }
+                    ) ?: error("ফাইল তৈরি করা যায়নি")
+                    val json = toJson(dao.getAll())
+                    ZipOutputStream(resolver.openOutputStream(uri, "wt")!!.buffered()).use { z ->
                         z.putNextEntry(ZipEntry("$day.json"))
-                        z.write(toJson(dao.getAll()).toByteArray(Charsets.UTF_8))
+                        z.write(json.toByteArray(Charsets.UTF_8))
                         z.closeEntry()
                     }
-                    f.absolutePath
+                    "Documents/$BACKUP_DIR/$name"
                 }.getOrNull()
             }
             onResult(path)
         }
     }
 
-    /** ডাটা ফোল্ডারের ব্যাকআপ ফাইল, নতুন আগে */
-    fun listBackups(): List<File> =
-        backupDir().listFiles { f -> f.isFile && (f.extension == "zip" || f.extension == "json") }
-            ?.sortedByDescending { it.name } ?: emptyList()
+    /** Documents/ফ্যামিলি ব্যাকাপ ফোল্ডারের ব্যাকআপ ফাইল, নতুন আগে */
+    fun listBackups(): List<BackupFile> = runCatching {
+        val list = mutableListOf<BackupFile>()
+        getApplication<Application>().contentResolver.query(
+            filesUri,
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf(BACKUP_PATH),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} DESC"
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                if (name.endsWith(".zip") || name.endsWith(".json")) {
+                    list += BackupFile(name, android.content.ContentUris.withAppendedId(filesUri, c.getLong(0)))
+                }
+            }
+        }
+        list
+    }.getOrDefault(emptyList())
 
-    fun restoreFromFile(file: File, onResult: (Boolean) -> Unit) {
-        restore(onResult) { decode(file.readBytes()) }
-    }
+    fun deleteBackup(file: BackupFile): Boolean = runCatching {
+        getApplication<Application>().contentResolver.delete(file.uri, null, null) > 0
+    }.getOrDefault(false)
 
     /** অন্য জায়গার JSON ফাইল থেকে রিস্টোর */
     fun restoreFrom(uri: Uri, onResult: (Boolean) -> Unit) {
