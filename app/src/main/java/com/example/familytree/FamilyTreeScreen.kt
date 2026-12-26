@@ -211,13 +211,11 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
+/** ভিউ ঘোরে: লেফট → স্পাইরাল → কার্ভ → লেফট */
 private fun nextLayout(cur: String) = when (cur) {
-    "top" -> "left"
-    "left" -> "list"
-    "list" -> "round"
-    "round" -> "spiral"
+    "left" -> "spiral"
     "spiral" -> "curve"
-    else -> "top"
+    else -> "left"
 }
 
 // ---------- লাইন অ্যানিমেশন ----------
