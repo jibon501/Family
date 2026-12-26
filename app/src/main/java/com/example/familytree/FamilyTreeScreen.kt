@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -215,6 +216,7 @@ private fun nextLayout(cur: String) = when (cur) {
     "left" -> "list"
     "list" -> "round"
     "round" -> "spiral"
+    "spiral" -> "curve"
     else -> "top"
 }
 
@@ -464,6 +466,17 @@ private fun LayoutIcon(kind: String) {
                 line(12f, 12f, 12f, 4.5f); line(12f, 12f, 18.5f, 16f); line(12f, 12f, 5.5f, 16f)
                 dot(12f, 12f, 3f); dot(12f, 4.5f, 2.5f); dot(19f, 16.5f, 2.5f); dot(5f, 16.5f, 2.5f)
             }
+            "curve" -> {
+                dot(4f, 12f, 2.5f); dot(20f, 5f, 2.2f); dot(20f, 12f, 2.2f); dot(20f, 19f, 2.2f)
+                val st = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f * u)
+                listOf(5f, 12f, 19f).forEach { ty ->
+                    val path = Path().apply {
+                        moveTo(4f * u, 12f * u)
+                        cubicTo(12f * u, 12f * u, 12f * u, ty * u, 20f * u, ty * u)
+                    }
+                    drawPath(path, c, style = st)
+                }
+            }
             else -> {
                 box(9f, 2f, 6f, 6f)
                 line(12f, 8f, 12f, 12f); line(5f, 12f, 19f, 12f)
@@ -657,6 +670,11 @@ fun FamilyTreeScreen(viewModel: FamilyViewModel, settings: AppSettings) {
                                         HTreeNode(root, ctx, emptySet(), true)
                                     }
                                 }
+                            }
+                        }
+                        "curve" -> {
+                            ZoomPanBox(Modifier.fillMaxSize(), onTap = onEmptyTap) {
+                                Box(Modifier.padding(24.dp)) { CurveTree(roots, ctx) }
                             }
                         }
                         "round", "spiral" -> {
@@ -1592,6 +1610,161 @@ private fun RoundTree(root: Person, ctx: TreeCtx, spiral: Boolean = false) {
                         onLongClick = { ctx.onEdit(n.rt.p, sp.firstOrNull()) }
                     ) { ctx.onToggle(n.rt.p) }
                 }
+            }
+        }
+    }
+}
+
+// ---------- কার্ভ ভিউ (বাম থেকে ডানে, বাঁকা লাইন, ছোট গোল বিন্দু) ----------
+
+private const val CV_ROW = 30f   // প্রতি সারির উচ্চতা (dp)
+private const val CV_GAP = 48f   // দুই প্রজন্মের মাঝের ফাঁক (dp)
+private const val CV_DOT = 12f   // বিন্দুর মাপ (dp)
+private const val CV_TOUCH = 30f // বিন্দুর চাপার জায়গা (dp)
+private const val CV_LABEL_PAD = 10f
+
+private class CN(val rt: RT, val depth: Int) {
+    val kids = ArrayList<CN>()
+    var x = 0f
+    var y = 0f
+    var label: androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.AnnotatedString("")
+    var w = 0f
+}
+
+private class CurveLayout(val nodes: List<CN>, val w: Float, val h: Float)
+
+/**
+ * ডি৩-স্টাইল গাছ: প্রতি প্রজন্ম একটা কলামে, বাবা-মা সন্তানদের মাঝখানে।
+ * বিন্দুতে বা নামে চাপলে নিচের সবাই লুকায়/দেখা দেয়, চেপে ধরলে সদস্যের তথ্য বক্স।
+ * যার সন্তান আছে তার নাম বিন্দুর বামে, পাতার (সন্তানহীন) নাম বিন্দুর ডানে।
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CurveTree(roots: List<Person>, ctx: TreeCtx) {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = LocalDensity.current
+    val ink = MaterialTheme.colorScheme.onSurface
+    val faint = ink.copy(alpha = 0.55f)
+    val lineColor = ink.copy(alpha = 0.28f)
+    val surface = MaterialTheme.colorScheme.surface
+    val textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = ink)
+
+    val lay = remember(roots, ctx.all, ctx.opts, density, ink) {
+        val nodes = ArrayList<CN>()
+        var leaf = 0
+        fun build(rt: RT, depth: Int): CN {
+            val n = CN(rt, depth)
+            rt.kids.forEach { n.kids += build(it, depth + 1) }
+            n.y = if (n.kids.isEmpty()) (leaf++ + 0.5f) * CV_ROW
+            else (n.kids.first().y + n.kids.last().y) / 2f
+            val sp = if (ctx.opts.showWives) spousesOf(rt.p, ctx.all) else emptyList()
+            n.label = androidx.compose.ui.text.buildAnnotatedString {
+                withStyle(androidx.compose.ui.text.SpanStyle(
+                    fontWeight = if (rt.p.id in ctx.rootIds) FontWeight.Bold else FontWeight.Normal
+                )) { append(rt.p.name) }
+                if (sp.isNotEmpty()) {
+                    withStyle(androidx.compose.ui.text.SpanStyle(color = faint, fontSize = 12.sp)) {
+                        append("  + " + sp.joinToString(", ") { it.name })
+                    }
+                }
+            }
+            n.w = measurer.measure(n.label, textStyle).size.width / density.density + 4f
+            nodes += n
+            return n
+        }
+        roots.forEach { build(buildRT(it, ctx, emptySet()), 0) }
+
+        val maxD = nodes.maxOfOrNull { it.depth } ?: 0
+        val left = FloatArray(maxD + 1)   // যাদের সন্তান আছে: নাম বামে
+        val right = FloatArray(maxD + 1)  // পাতা: নাম ডানে
+        nodes.forEach {
+            if (it.kids.isEmpty()) right[it.depth] = maxOf(right[it.depth], it.w + CV_LABEL_PAD)
+            else left[it.depth] = maxOf(left[it.depth], it.w + CV_LABEL_PAD)
+        }
+        val xs = FloatArray(maxD + 1)
+        xs[0] = left[0] + CV_DOT
+        for (d in 1..maxD) xs[d] = xs[d - 1] + right[d - 1] + left[d] + CV_GAP
+        nodes.forEach { it.x = xs[it.depth] }
+        val width = xs[maxD] + right[maxD] + CV_DOT
+        CurveLayout(nodes, width, maxOf(leaf, 1) * CV_ROW)
+    }
+
+    Box(
+        Modifier
+            .size(lay.w.dp, lay.h.dp)
+            .drawBehind {
+                val sw = 1.3.dp.toPx()
+                lay.nodes.forEach { n ->
+                    n.kids.forEach { k ->
+                        val a = ctx.alphaOf(k.rt.p.id)()
+                        if (a <= 0f) return@forEach
+                        val x1 = n.x.dp.toPx(); val y1 = n.y.dp.toPx()
+                        val x2 = k.x.dp.toPx(); val y2 = k.y.dp.toPx()
+                        val mx = (x1 + x2) / 2f
+                        val path = Path().apply {
+                            moveTo(x1, y1)
+                            cubicTo(mx, y1, mx, y2, x2, y2)
+                        }
+                        drawPath(
+                            path, lineColor.copy(alpha = lineColor.alpha * a),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw)
+                        )
+                    }
+                }
+            }
+    ) {
+        lay.nodes.forEach { n ->
+            val p = n.rt.p
+            val id = p.id
+            val color = ctx.colors[id] ?: Palette[0]
+            val sp = spousesOf(p, ctx.all)
+            val isLeaf = n.kids.isEmpty()
+            val collapsed = collapsedKidsOf(p, ctx) > 0
+            val filled = isLeaf || collapsed
+            val toggle = { ctx.onToggle(p) }
+            val edit = { ctx.onEdit(p, sp.firstOrNull()) }
+
+            // বিন্দু
+            Box(
+                Modifier
+                    .offset((n.x - CV_TOUCH / 2f).dp, (n.y - CV_TOUCH / 2f).dp)
+                    .size(CV_TOUCH.dp)
+                    .graphicsLayer { alpha = ctx.alphaOf(id)() }
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = toggle,
+                        onLongClick = edit
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .size(CV_DOT.dp)
+                        .clip(CircleShape)
+                        .background(if (filled) color else surface)
+                        .border(1.5.dp, color, CircleShape)
+                )
+            }
+            // নাম
+            val labelX = if (isLeaf) n.x + CV_LABEL_PAD else n.x - CV_LABEL_PAD - n.w
+            Box(
+                Modifier
+                    .offset(labelX.dp, (n.y - CV_ROW / 2f).dp)
+                    .size(n.w.dp, CV_ROW.dp)
+                    .graphicsLayer { alpha = ctx.alphaOf(id)() }
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = toggle,
+                        onLongClick = edit
+                    ),
+                contentAlignment = if (isLeaf) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Text(
+                    n.label, color = ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                    textAlign = if (isLeaf) TextAlign.Start else TextAlign.End
+                )
             }
         }
     }
