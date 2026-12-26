@@ -24,8 +24,10 @@ class AppSettings(context: Context) {
 
     fun updateEditMode(v: Boolean) { editMode = v }
 
-    /** "top" = উপর থেকে নিচে, "left" = বাম থেকে ডানে, "list" = তালিকা */
-    var layout by mutableStateOf(prefs.getString("layout", "top") ?: "top")
+    /** "left" = বাম থেকে ডানে, "spiral" = প্যাঁচানো গোল, "curve" = বাঁকা লাইনের গাছ */
+    var layout by mutableStateOf(
+        (prefs.getString("layout", "left") ?: "left").let { if (it in listOf("left", "spiral", "curve")) it else "left" }
+    )
         private set
 
     /** শো/হাইড: যাদের লুকানো হয়েছে (তাদের ও তাদের নিচের সবার নাম দেখানো হয় না) */
